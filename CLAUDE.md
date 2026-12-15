@@ -64,11 +64,18 @@ files in `notes/` if the directory exists.
 - Training data (choices, not in the paper): Table I proportions scaled to 11 million
   (S_A 82 %, S_B 16 %, S_C 2 %) plus a test set of 1/10; distance uniform in each
   region, directions uniform on the sphere; labels g^d in float32 (MPS) from the exact
-  model with n = 128; raw labels (no normalization). Shards with their own seeds, so
-  interrupted runs resume
+  model with n = 128. Shards with their own seeds, so interrupted runs resume
 - MLP: Linear → LayerNorm → GELU per hidden layer; Huber with β = 1; the MLP input is ϕ
   (eq. 11), not the 3-vector normal of Algorithm 1; Algorithm 1, line 21 needs the sign
-  of eq. 12 to map back (we apply it). Default w = 3.5 (to be tuned in Step 5)
+  of eq. 12 to map back (we apply it). Default w = 3.5. Inputs and labels standardized
+  (mean 0, std 1 over the training set) as our form of W_di, W_dl in eq. 17; the loss is
+  in standardized units; the statistics are buffers of the model
+- Certified bound (Step 5): the paper's eqs. 14–17 as written (L_0 pattern, heuristic
+  N^(-1/4) covering radii, eq. 17 without LayerNorm), next to measured values: block
+  Jacobian norms of the exact model (central differences, float64) and of the MLP over
+  sampled points with a local search, covering radii from nearest training points of
+  fresh check points (KD-tree), and the local check Δg(x) ≤ Δg(x') + L [Δr̂; Δϕ]. The
+  measured values are estimates, not proofs; README says so
 - Independent checks of the exact model: far-field limit at large distance, Newton's
   third law, and magpylib's force/torque for circular loops (dev dependency only)
 - License: MIT
@@ -111,5 +118,6 @@ uv run ruff check .
 uv run python scripts/bench_exact.py   # speed / accuracy tables → results/
 uv run python scripts/make_dataset.py --out data/n11m
 uv run python scripts/train.py --data data/n11m --out results/sn0 [--lambda-sn 1e-3]
+uv run python scripts/bound.py --data data/n11m --models results/sn0/model.pt ...
 ```
 Colab: notebooks/colab.ipynb (results and checkpoints to Google Drive).

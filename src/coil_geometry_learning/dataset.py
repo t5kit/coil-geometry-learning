@@ -101,10 +101,12 @@ def generate(
     return paths
 
 
-def load(data_dir: str | Path, split: str = "train") -> tuple[torch.Tensor, torch.Tensor]:
-    """Concatenate all shards of a split: x (N, 4), y (N, 6), float32."""
-    paths = sorted(Path(data_dir).glob(f"{split}_S_*.pt"))
+def load(
+    data_dir: str | Path, split: str = "train", region: str | None = None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Concatenate the shards of a split (of one region, if given): x (N, 4), y (N, 6)."""
+    paths = sorted(Path(data_dir).glob(f"{split}_{region or 'S_*'}_*.pt"))
     if not paths:
-        raise FileNotFoundError(f"no {split} shards in {data_dir}")
+        raise FileNotFoundError(f"no {split} shards ({region or 'all regions'}) in {data_dir}")
     parts = [torch.load(p) for p in paths]
     return torch.cat([p["x"] for p in parts]), torch.cat([p["y"] for p in parts])

@@ -2,7 +2,12 @@
 
 - MLP 4 → 256 → 128 → 6 with LayerNorm and GELU (Linear → LayerNorm → GELU per hidden
   layer; the order is our choice).
-- Loss: Huber (smooth L1, β = 1) on the raw labels g^d, plus the spectral-norm penalty
+- Input and output normalization (the paper's W_di, W_dl in eq. 17; their form is not
+  given): each input and each label component is standardized to mean 0 and standard
+  deviation 1 with the statistics of the training set. The statistics are buffers of the
+  model, so ``model(x)`` takes raw inputs and returns raw g^d. ``normalize=False`` keeps
+  the raw values (identity W_di, W_dl).
+- Loss: Huber (smooth L1, β = 1) on the normalized labels, plus the spectral-norm penalty
   λ_sn Σ_l max(0, σ_max(W_l) − w)^2 over the three weight matrices.
 - Two phases (Sec. V-A): pre-training with batch 131,072 and a cosine learning rate
   1e-2 → 1e-6, then fine-tuning with batch 1,024 and 1e-6 → 1e-9. Adam.
@@ -34,9 +39,28 @@ class CoilMLP(nn.Module):
             if i < len(sizes) - 2:
                 layers += [nn.LayerNorm(n), nn.GELU()]
         self.net = nn.Sequential(*layers)
+        # x_n = (x − x_mean) / x_std, g = y_std ⊙ net(x_n) + y_mean (W_di, W_dl of eq. 17)
+        self.register_buffer("x_mean", torch.zeros(sizes[0]))
+        self.register_buffer("x_std", torch.ones(sizes[0]))
+        self.register_buffer("y_mean", torch.zeros(sizes[-1]))
+        self.register_buffer("y_std", torch.ones(sizes[-1]))
+
+    def set_normalization(self, x: torch.Tensor, y: torch.Tensor) -> None:
+        """Standardize with the statistics of the training set x (N, 4), y (N, 6)."""
+        for name, t in [("x", x), ("y", y)]:
+            t = t.double()
+            getattr(self, f"{name}_mean").copy_(t.mean(0))
+            getattr(self, f"{name}_std").copy_(t.std(0))
+
+    def normalize_y(self, y: torch.Tensor) -> torch.Tensor:
+        return (y - self.y_mean) / self.y_std
+
+    def forward_normalized(self, x: torch.Tensor) -> torch.Tensor:
+        """Network output in normalized label units (what the loss sees)."""
+        return self.net((x - self.x_mean) / self.x_std)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+        return self.forward_normalized(x) * self.y_std + self.y_mean
 
     def linear_layers(self) -> list[nn.Linear]:
         return [m for m in self.net if isinstance(m, nn.Linear)]
@@ -56,6 +80,21 @@ def huber(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return F.smooth_l1_loss(pred, target, beta=1.0)
 
 
+def data_loss(model: CoilMLP, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Huber loss in normalized label units (raw units when normalize=False)."""
+    return huber(model.forward_normalized(x), model.normalize_y(y))
+
+
+def load_model(path: str | Path, map_location: str = "cpu") -> CoilMLP:
+    """Load model.pt (also older files without the normalization buffers)."""
+    state = torch.load(path, map_location=map_location)
+    model = CoilMLP()
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if unexpected or any(not k.endswith(("_mean", "_std")) for k in missing):
+        raise ValueError(f"bad state dict in {path}: {missing=} {unexpected=}")
+    return model.eval()
+
+
 @dataclass
 class TrainConfig:
     lambda_sn: float = 0.0
@@ -68,15 +107,16 @@ class TrainConfig:
     lr_fine: tuple[float, float] = (1e-6, 1e-9)
     seed: int = 0
     eval_batch: int = 262_144
+    normalize: bool = True
 
 
 @torch.no_grad()
 def evaluate(model: CoilMLP, x: torch.Tensor, y: torch.Tensor, batch: int) -> float:
-    """Mean Huber loss over a dataset (no penalty)."""
+    """Mean Huber loss over a dataset (no penalty), in the units of the training loss."""
     model.eval()
     total = 0.0
     for s in range(0, x.shape[0], batch):
-        total += huber(model(x[s : s + batch]), y[s : s + batch]).item() * min(
+        total += data_loss(model, x[s : s + batch], y[s : s + batch]).item() * min(
             batch, x.shape[0] - s
         )
     model.train()
@@ -107,7 +147,10 @@ def train(
     out_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = out_dir / "checkpoint.pt"
     torch.manual_seed(cfg.seed)
-    model = CoilMLP().to(device)
+    model = CoilMLP()
+    if cfg.normalize:
+        model.set_normalization(x_train, y_train)
+    model = model.to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr_pre[0])
     done = 0  # epochs finished, counting both phases
     if ckpt_path.exists():
@@ -142,7 +185,7 @@ def train(
                 for pg in opt.param_groups:
                     pg["lr"] = _cosine(epoch * steps_per_epoch + b, total_steps, lr0, lr1)
                 idx = perm[s : s + batch]
-                loss = huber(model(x_train[idx]), y_train[idx])
+                loss = data_loss(model, x_train[idx], y_train[idx])
                 pen = (
                     sn_penalty(model, cfg.w)
                     if cfg.lambda_sn > 0
