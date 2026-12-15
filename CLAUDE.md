@@ -61,6 +61,14 @@ files in `notes/` if the directory exists.
   the outer integral uses nodes clustered where loop j comes closest to loop k. n = 128
   gives about 1e-7 relative error down to ||r|| = 1.0005 · 2a. The double integral as
   written (equally spaced nodes) is kept as a reference; it converges slowly near contact
+- Training data (choices, not in the paper): Table I proportions scaled to 11 million
+  (S_A 82 %, S_B 16 %, S_C 2 %) plus a test set of 1/10; distance uniform in each
+  region, directions uniform on the sphere; labels g^d in float32 (MPS) from the exact
+  model with n = 128; raw labels (no normalization). Shards with their own seeds, so
+  interrupted runs resume
+- MLP: Linear → LayerNorm → GELU per hidden layer; Huber with β = 1; the MLP input is ϕ
+  (eq. 11), not the 3-vector normal of Algorithm 1; Algorithm 1, line 21 needs the sign
+  of eq. 12 to map back (we apply it). Default w = 3.5 (to be tuned in Step 5)
 - Independent checks of the exact model: far-field limit at large distance, Newton's
   third law, and magpylib's force/torque for circular loops (dev dependency only)
 - License: MIT
@@ -101,4 +109,7 @@ uv sync
 uv run pytest -q
 uv run ruff check .
 uv run python scripts/bench_exact.py   # speed / accuracy tables → results/
+uv run python scripts/make_dataset.py --out data/n11m
+uv run python scripts/train.py --data data/n11m --out results/sn0 [--lambda-sn 1e-3]
 ```
+Colab: notebooks/colab.ipynb (results and checkpoints to Google Drive).
