@@ -337,13 +337,25 @@ def coil_G(
     """
     r, C = _as_batch(r, C)
     g = g_loops(r, C, a, "xyz", "xyz", n=n, **kw)  # (B, v, w, 6)
+    return G_from_g(g, C, a, r_off)
+
+
+def G_from_g(
+    g: torch.Tensor, C: torch.Tensor, a: float, r_off: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Eqs. (4)–(5): g of shape (B, v, w, 6) (frame of k) → G_{j<-k}, shape (B, 6, 9).
+
+    C: C^{k/j}, shape (B, 3, 3) or (3, 3). r_off as in ``coil_G``.
+    """
+    B = g.shape[0]
+    C = C.to(g).expand(B, 3, 3)
     if r_off is not None:
-        r_off = r_off.to(dtype=r.dtype, device=r.device).expand(r.shape[0], 3, 3)
+        r_off = r_off.to(g).expand(B, 3, 3)
         r_off_k = torch.einsum("bpq,bvq->bvp", C, r_off)  # to the frame of coil k
         g = apply_offset(g, r_off_k[:, :, None, :])
     A = math.pi * a**2
     # column 3w + v: (B, v, w, 6) -> (B, 6, w, v) -> (B, 6, 9)
-    return g.permute(0, 3, 2, 1).reshape(r.shape[0], 6, 9) / A**2
+    return g.permute(0, 3, 2, 1).reshape(B, 6, 9) / A**2
 
 
 def wrench(G: torch.Tensor, mu_k: torch.Tensor, mu_j: torch.Tensor) -> torch.Tensor:
