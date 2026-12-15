@@ -56,6 +56,11 @@ files in `notes/` if the directory exists.
   batched on CPU, CUDA and MPS
 - Precision: MPS has no float64. Generate validation labels in float64 on CPU (or CUDA)
   and measure the float32 error, especially near contact (distance ≈ 2a)
+- Exact model, default method: the inner integral of eq. 3 is the field of loop k, in
+  closed form with elliptic integrals (Ortner et al., Magnetism 2023; Bulirsch's cel);
+  the outer integral uses nodes clustered where loop j comes closest to loop k. n = 128
+  gives about 1e-7 relative error down to ||r|| = 1.0005 · 2a. The double integral as
+  written (equally spaced nodes) is kept as a reference; it converges slowly near contact
 - Independent checks of the exact model: far-field limit at large distance, Newton's
   third law, and magpylib's force/torque for circular loops (dev dependency only)
 - License: MIT
@@ -69,7 +74,7 @@ files in `notes/` if the directory exists.
 ## 4. Design
 ```
 src/coil_geometry_learning/
-├── exact.py      # Biot–Savart double integral → g (eq. 3), offset (eq. 4), G and u (eq. 5)
+├── exact.py      # Biot–Savart integral → g (eq. 3), offset (eq. 4), G and u (eq. 5)
 ├── farfield.py   # dipole model (Sec. II-C)
 ├── reduce.py     # input reduction and label transforms (eqs. 8–12), radius scaling (eq. 13)
 ├── dataset.py    # sampling in S_A, S_B, S_C; batched label generation on GPU
@@ -95,4 +100,5 @@ src/coil_geometry_learning/
 uv sync
 uv run pytest -q
 uv run ruff check .
+uv run python scripts/bench_exact.py   # speed / accuracy tables → results/
 ```

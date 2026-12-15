@@ -15,8 +15,8 @@ from coil_geometry_learning.exact import (
     coil_G,
     g_loops,
     g_pair,
+    loop_field_integral,
     loop_points,
-    suggest_n,
     wrench,
 )
 
@@ -104,12 +104,13 @@ def test_matches_magpylib():
             assert err < 1e-5, (v, w, err)
 
 
-def test_quadrature_converges():
+def test_double_integral_converges():
     r, C = random_pose(4, dist=(0.62, 0.62))
-    ref = g_loops(r, C, A_COIL, n=1024)
+    ref = g_loops(r, C, A_COIL, n=1024, method="double")
     prev = None
     for n in (64, 128, 256):
-        err = ((g_loops(r, C, A_COIL, n=n) - ref).abs().max() / ref.abs().max()).item()
+        g = g_loops(r, C, A_COIL, n=n, method="double")
+        err = ((g - ref).abs().max() / ref.abs().max()).item()
         if prev is not None:
             assert err < prev
         prev = err
@@ -152,17 +153,56 @@ def test_offset_moves_torque_reference():
             assert torch.allclose(G1[3:, col], expect)
 
 
-def test_suggest_n():
-    assert suggest_n(torch.tensor([5.0, 0, 0]), A_COIL) == 64
-    n_near = suggest_n(torch.tensor([2 * A_COIL * 1.0005, 0, 0]), A_COIL)
-    assert n_near > 1000
-    with pytest.raises(ValueError):
-        suggest_n(torch.tensor([0.5, 0, 0]), A_COIL)
+def test_loop_field_matches_magpylib():
+    """Closed-form inner integral = -4π H / I, including points next to the wire."""
+    magpy = pytest.importorskip("magpylib")
+    rng = np.random.default_rng(0)
+    eps = np.logspace(-7, -1, 40)
+    pts = np.concatenate(
+        [
+            rng.normal(size=(500, 3)) * 0.5,
+            np.c_[A_COIL + eps, np.zeros_like(eps), 0.3 * eps],  # approaching the wire
+            np.c_[np.zeros(5), np.zeros(5), np.linspace(-1, 1, 5)],  # on the axis
+        ]
+    )
+    H = magpy.getH(magpy.current.Circle(current=1.0, diameter=2 * A_COIL), pts)
+    ours = -loop_field_integral(torch.tensor(pts), A_COIL).numpy() / (4 * math.pi)
+    err = np.abs(ours - H).max(axis=1) / np.abs(H).max(axis=1)
+    assert err.max() < 1e-12
+
+
+def test_semi_matches_double_integral():
+    """Both methods agree at moderate distance, where the double integral is accurate."""
+    r, C = random_pose(9, batch=8, dist=(0.8, 1.5))
+    semi = g_loops(r, C, A_COIL, n=128)
+    double = g_loops(r, C, A_COIL, n=256, method="double")
+    assert ((semi - double).abs().max() / double.abs().max()).item() < 1e-12
+
+
+@pytest.mark.parametrize("ratio", [1.0005, 1.005, 1.046])
+def test_semi_accurate_near_contact(ratio):
+    """Graded nodes at n=128 vs equally spaced nodes at very large n (the reference)."""
+    r, C = random_pose(10, batch=6, dist=(2 * A_COIL * ratio, 2 * A_COIL * ratio))
+    coplanar = torch.tensor([[2 * A_COIL * ratio, 0.0, 0.0]], dtype=F64)
+    r, C = torch.cat([r, coplanar]), torch.cat([C, torch.eye(3, dtype=F64)[None]])
+    ref = g_loops(r, C, A_COIL, n=2**16, graded=False, chunk=1)
+    g = g_loops(r, C, A_COIL, n=128)
+    err = (g - ref).abs().amax(-1) / ref.abs().amax(-1)
+    assert err.max().item() < 1e-6
+
+
+def test_newtons_third_law_near_contact():
+    r, C = random_pose(11, dist=(0.6006, 0.6006))
+    g_jk = g_loops(r, C, A_COIL, n=256)[0]
+    g_kj = g_loops(-C.T @ r, C.T, A_COIL, n=256)[0]
+    f_j, f_k = g_jk[..., :3], torch.einsum("pq,wvq->vwp", C, g_kj[..., :3])
+    assert torch.allclose(f_j, -f_k, atol=1e-10 * g_jk.abs().max())
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="no MPS")
-def test_mps_float32_runs():
-    r, C = random_pose(8, batch=4)
-    ref = g_loops(r, C, A_COIL, n=64)
-    out = g_loops(r.float().to("mps"), C.float().to("mps"), A_COIL, n=64).cpu().double()
-    assert ((out - ref).abs().max() / ref.abs().max()).item() < 1e-4
+def test_mps_float32_near_contact():
+    r, C = random_pose(8, batch=16, dist=(0.6003, 0.645))
+    ref = g_loops(r, C, A_COIL, n=256)
+    out = g_loops(r.float().to("mps"), C.float().to("mps"), A_COIL, n=128).cpu().double()
+    err = (out - ref).abs().amax(-1) / ref.abs().amax(-1)
+    assert err.max().item() < 1e-3

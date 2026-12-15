@@ -1,4 +1,4 @@
-"""Exact coil-to-coil model: Biot–Savart double circular integral (Sec. II-B, III-A).
+"""Exact coil-to-coil model: Biot–Savart integral over two circular loops (Sec. II-B, III-A).
 
 Notation follows the paper (arXiv:2507.03806):
 
@@ -28,9 +28,22 @@ Notation follows the paper (arXiv:2507.03806):
 
 Physically: force on loop j = μ0/(4π) I_j I_k g_pos, torque = μ0/(4π) I_j I_k g_rot.
 
-Quadrature: the trapezoidal rule with n equally spaced points on each loop. It converges
-exponentially for smooth periodic integrands, but the rate drops as the loops get close
-(the integrand gets a sharp peak), so n must grow near contact; see ``suggest_n``.
+Two ways to evaluate eq. (3) (``method``):
+
+- ``"semi"`` (default): g_inner(θ_j) is minus 4π times the H field of loop kw (unit
+  current) at the point of loop jv, so it is evaluated in closed form with complete
+  elliptic integrals (numerically stable form of Ortner et al., "Numerically stable and
+  computationally efficient expression for the magnetic field of a current loop",
+  Magnetism 3(1), 2023, with Bulirsch's cel algorithm). Only the outer integral over θ_j
+  is numerical. Its integrand peaks where loop jv comes closest to loop kw, so the n
+  nodes are the quantiles of a node density that is half uniform and half a wrapped
+  Cauchy density centered at that point, with a width taken from how fast the distance
+  grows around it. This keeps the error small with the same n at every distance down to
+  contact (about 1e-7 relative at n = 128 for ||r|| = 1.0005 * 2a).
+- ``"double"``: the double integral exactly as written in eq. (3), trapezoidal rule
+  with n equally spaced points on each loop. Kept as an independent reference. It
+  converges slowly near contact (worse than 1e-2 at n = 4096 for coplanar loops at
+  ||r|| = 1.0005 * 2a).
 """
 
 from __future__ import annotations
@@ -84,7 +97,9 @@ def g_loops(
     j_axes: str = "xyz",
     k_axes: str = "xyz",
     n: int = 128,
+    method: str = "semi",
     n_k: int | None = None,
+    graded: bool = True,
     chunk: int | None = None,
 ) -> torch.Tensor:
     """Coil geometry information g (eq. 3) for every pair (jv <- kw).
@@ -94,13 +109,20 @@ def g_loops(
         C: C^{k/j}, shape (B, 3, 3) or (3, 3).
         a: loop radius (both coils).
         j_axes, k_axes: which loops of coil j and coil k, e.g. "xyz" or "z".
-        n: quadrature points on each loop of coil j; n_k on coil k (default n).
-        chunk: samples per chunk (default: keep each chunk to about 2**25 elements).
+        n: quadrature points on each loop of coil j.
+        method: "semi" (closed-form inner integral) or "double" (eq. 3 as written).
+        n_k: "double" only: points on each loop of coil k (default n).
+        graded: "semi" only: cluster the outer nodes near contact (False: equally spaced).
+        chunk: samples per chunk (default: keep each chunk to a few times 2**24 elements).
 
     Returns:
         g of shape (B, len(j_axes), len(k_axes), 6): [g_pos, g_rot] in the frame of k.
     """
     r, C = _as_batch(r, C)
+    if method == "semi":
+        return _g_semi(r, C, a, j_axes, k_axes, n, graded, chunk)
+    if method != "double":
+        raise ValueError(f"unknown method {method!r}")
     n_k = n if n_k is None else n_k
     dtype, device = r.dtype, r.device
     Rj, dRj = zip(*(loop_points(v, a, n, dtype, device) for v in j_axes), strict=True)
@@ -131,6 +153,153 @@ def g_loops(
         f = torch.linalg.cross(g_inner, dl_j) * dth_j  # force elements on loop j
         g_pos = f.sum(dim=-2)
         g_rot = torch.linalg.cross(CRj[:, :, None, :, :].expand_as(f), f).sum(dim=-2)
+        out.append(torch.cat([g_pos, g_rot], dim=-1))
+    return torch.cat(out, dim=0)
+
+
+def loop_field_integral(x: torch.Tensor, a: float, iters: int = 10) -> torch.Tensor:
+    """∮ r × dl / ||r||^3 for the z loop of radius a at the origin, r = x - R(θ).
+
+    This is g_inner for a reference loop in its own frame, equal to -4π H / I. x has shape
+    (..., 3) in the loop frame. Closed form of Ortner et al. (Magnetism 2023) with a
+    fixed number of iterations of Bulirsch's cel algorithm (the AGM step converges
+    quadratically; 10 iterations reach float64 precision even next to the wire).
+    Points on the wire itself give inf/nan.
+    """
+    X, Y, Z = x.unbind(-1)
+    rho = torch.sqrt(X * X + Y * Y)
+    r = rho / a
+    z = Z / a
+    z2 = z * z
+    x0 = z2 + (r + 1) ** 2
+    k2 = 4 * r / x0
+    q2 = (z2 + (r - 1) ** 2) / x0
+    q = torch.sqrt(q2)
+    p = 1 + q
+    pf = 1.0 / (4 * math.pi * a * torch.sqrt(x0) * q2)
+
+    def cel(cc, ss):  # cel(q, p, cc, ss) after Bulirsch's first step, as in Ortner et al.
+        qc, pp, em, kk = q, p, p, q
+        for _ in range(iters):
+            qc = 2 * torch.sqrt(kk)
+            kk = em * qc
+            g = kk / pp
+            cc, ss = cc + ss / pp, 2 * (ss + cc * g)
+            pp = pp + g
+            em = em + qc
+        return (math.pi / 2) * (ss + cc * em) / (em * (em + pp))
+
+    cc = k2 * 4 * z / x0
+    H_rho = pf * cel(cc, 2 * cc * q / p)
+    k4 = k2 * k2
+    H_z = -pf * cel(k4 - (q2 + 1) * (4 / x0), 2 * q * (k4 / p - (4 / x0) * p))
+    on_axis = rho == 0
+    inv_rho = torch.where(on_axis, torch.zeros_like(rho), 1 / torch.where(on_axis, 1, rho))
+    H = torch.stack([H_rho * X * inv_rho, H_rho * Y * inv_rho, H_z], dim=-1)
+    return -4 * math.pi * H
+
+
+def _loop_distance(x_loc: torch.Tensor, a: float) -> torch.Tensor:
+    """Distance from points x (loop frame, (..., 3)) to the z loop of radius a."""
+    rho = torch.sqrt(x_loc[..., 0] ** 2 + x_loc[..., 1] ** 2)
+    return torch.sqrt(x_loc[..., 2] ** 2 + (rho - a) ** 2)
+
+
+def _graded_nodes(
+    t0: torch.Tensor, s: torch.Tensor, n: int, alpha: float = 0.5
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Periodic quadrature nodes θ_i and weights, shape (..., n).
+
+    θ_i = t0 + x_i, where x_i in [-π, π) are the quantiles (i + n/2)/n of the density
+    ρ(x) = α/(2π) + (1-α) wrapped-Cauchy(x; scale s), and the weights are 1/(n ρ(x_i)).
+    This is the trapezoidal rule after a smooth periodic change of variables, so it keeps
+    exponential convergence while putting half the nodes within about s of t0.
+    """
+    dtype, device = t0.dtype, t0.device
+    tgt = ((torch.arange(n, dtype=dtype, device=device) + n / 2) % n) / n - 0.5  # in [-.5,.5)
+    s = s[..., None]
+    shape = (*t0.shape, n)
+    two_pi = 2 * math.pi
+
+    def cdf(x):  # F(x) - 1/2 for x in [-π, π)
+        u = 2 * torch.atan2(torch.sin(x / 2), s * torch.cos(x / 2))
+        return (alpha * x + (1 - alpha) * u) / two_pi
+
+    def dens(x):
+        c, sn = torch.cos(x / 2), torch.sin(x / 2)
+        return (alpha + (1 - alpha) * s / (s * s * c * c + sn * sn)) / two_pi
+
+    lo = torch.full(shape, -math.pi, dtype=dtype, device=device)
+    hi = torch.full(shape, math.pi, dtype=dtype, device=device)
+    tgt = tgt.expand(shape)
+    for _ in range(14):  # bisection to 2π/2^14, then safeguarded Newton
+        mid = (lo + hi) / 2
+        below = cdf(mid) < tgt
+        lo, hi = torch.where(below, mid, lo), torch.where(below, hi, mid)
+    x = (lo + hi) / 2
+    for _ in range(4):
+        x = (x - (cdf(x) - tgt) / dens(x)).clamp(lo, hi)
+    return t0[..., None] + x, 1 / (n * dens(x))
+
+
+def _closest_and_width(r, CE1, CE2, Pk, a, n_search=512, rounds=3):
+    """For each (sample, jv, kw): θ_j* where loop jv is closest to loop kw, and the half
+    width (rad) over which the distance doubles. r (b,1,1,3); CE1, CE2 (b,V,1,3)."""
+    dtype, device = r.dtype, r.device
+
+    def dist(th):  # th (b,V,W,m) -> (b,V,W,m)
+        x = r[..., None, :] + a * (
+            torch.cos(th)[..., None] * CE1[..., None, :]
+            + torch.sin(th)[..., None] * CE2[..., None, :]
+        )
+        return _loop_distance(torch.einsum("bvwmp,wpq->bvwmq", x, Pk), a)
+
+    shape = (r.shape[0], CE1.shape[1], Pk.shape[0])
+    t0 = torch.zeros(shape, dtype=dtype, device=device)
+    grid = torch.arange(n_search, dtype=dtype, device=device) / n_search
+    width = 2 * math.pi
+    for i in range(rounds):
+        th = t0[..., None] + (grid - (0.0 if i == 0 else 0.5)) * width
+        t0 = th.gather(-1, dist(th).argmin(-1, keepdim=True))[..., 0]
+        width = 4 * width / n_search
+    d_min = dist(t0[..., None])[..., 0]
+    offs = torch.logspace(-7, math.log10(math.pi), 96, dtype=dtype, device=device)
+    widths = []
+    for sign in (1.0, -1.0):
+        far = dist(t0[..., None] + sign * offs) >= 2 * d_min[..., None]
+        idx = torch.where(far.any(-1), far.to(torch.int8).argmax(-1), len(offs) - 1)
+        widths.append(offs[idx])
+    return t0, torch.minimum(*widths)
+
+
+def _g_semi(r, C, a, j_axes, k_axes, n, graded, chunk, c_width=2.0, s_min=1e-6):
+    dtype, device = r.dtype, r.device
+    Pj = torch.stack([axis_rotation(v, dtype, device) for v in j_axes])  # (V,3,3)
+    Pk = torch.stack([axis_rotation(w, dtype, device) for w in k_axes])  # (W,3,3)
+    V, W = len(j_axes), len(k_axes)
+    if chunk is None:
+        chunk = max(1, 2**24 // (V * W * max(n, 512)))
+    out = []
+    for s0 in range(0, r.shape[0], chunk):
+        rb, Cb = r[s0 : s0 + chunk], C[s0 : s0 + chunk]
+        CPj = torch.einsum("bpq,vqs->bvps", Cb, Pj)  # columns: C P_v e_x, C P_v e_y, n_jv
+        CE1, CE2 = CPj[..., 0][:, :, None, :], CPj[..., 1][:, :, None, :]  # (b,V,1,3)
+        rr = rb[:, None, None, :]
+        if graded:
+            t0, half_width = _closest_and_width(rr, CE1, CE2, Pk, a)
+            th, wt = _graded_nodes(t0, (c_width * half_width).clamp(s_min, 1.0), n)
+        else:
+            th = torch.arange(n, dtype=dtype, device=device) * (2 * math.pi / n)
+            th = th.expand(rb.shape[0], V, W, n)
+            wt = torch.full_like(th, 2 * math.pi / n)
+        cos, sin = torch.cos(th)[..., None], torch.sin(th)[..., None]
+        CRj = a * (cos * CE1[..., None, :] + sin * CE2[..., None, :])  # C R_jv, (b,V,W,n,3)
+        CdRj = a * (-sin * CE1[..., None, :] + cos * CE2[..., None, :])
+        x_loc = torch.einsum("bvwnp,wpq->bvwnq", rr[..., None, :] + CRj, Pk)
+        g_inner = torch.einsum("bvwnq,wpq->bvwnp", loop_field_integral(x_loc, a), Pk)
+        f = torch.linalg.cross(g_inner, CdRj) * wt[..., None]  # force elements on loop j
+        g_pos = f.sum(dim=-2)
+        g_rot = torch.linalg.cross(CRj, f).sum(dim=-2)
         out.append(torch.cat([g_pos, g_rot], dim=-1))
     return torch.cat(out, dim=0)
 
@@ -186,20 +355,3 @@ def wrench(G: torch.Tensor, mu_k: torch.Tensor, mu_j: torch.Tensor) -> torch.Ten
     mu_j = mu_j.to(G).expand(G.shape[0], 3)
     kron = (mu_k[:, :, None] * mu_j[:, None, :]).reshape(-1, 9)  # index 3w + v
     return MU0 / (4 * math.pi) * torch.einsum("bij,bj->bi", G, kron)
-
-
-def suggest_n(
-    r: torch.Tensor, a: float, c: float = 2.0, n_min: int = 64, n_max: int = 16384
-) -> int:
-    """Quadrature points per loop for a batch, from a lower bound on the loop gap.
-
-    Both coils lie inside spheres of radius a, so the gap between any two loop points is
-    at least δ = ||r|| - 2a. We ask for a point spacing 2πa/n ≤ δ/c. This is a heuristic;
-    its accuracy near contact is measured in Step 2.
-    """
-    d = torch.linalg.vector_norm(torch.atleast_2d(r), dim=-1).min().item()
-    gap = d - 2 * a
-    if gap <= 0:
-        raise ValueError(f"coils may intersect: ||r|| = {d} <= 2a = {2 * a}")
-    n = math.ceil(c * 2 * math.pi * a / gap)
-    return int(min(max(n, n_min), n_max))
