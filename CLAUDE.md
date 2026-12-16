@@ -70,12 +70,23 @@ files in `notes/` if the directory exists.
   of eq. 12 to map back (we apply it). Default w = 3.5. Inputs and labels standardized
   (mean 0, std 1 over the training set) as our form of W_di, W_dl in eq. 17; the loss is
   in standardized units; the statistics are buffers of the model
+- Distance scaling (ours, not in the paper; `--dist-scale`): labels multiplied by
+  (‖r̂‖/2a_NN)^4 (force) and ^3 (torque) before standardizing, undone in forward. Without
+  it the learned G is worse than the far-field model beyond about 2 · 2a (relative error
+  35 % at 0.7 m, 180 % at 1.1 m for a = 0.15 m) and docking fails; with it ≤ 5 %
 - Certified bound (Step 5): the paper's eqs. 14–17 as written (L_0 pattern, heuristic
   N^(-1/4) covering radii, eq. 17 without LayerNorm), next to measured values: block
   Jacobian norms of the exact model (central differences, float64) and of the MLP over
   sampled points with a local search, covering radii from nearest training points of
   fresh check points (KD-tree), and the local check Δg(x) ≤ Δg(x') + L [Δr̂; Δϕ]. The
   measured values are estimates, not proofs; README says so
+- Docking (Step 6; the paper defers the settings to its ref. [8], which we could not
+  read, so these are ours): a = 0.15 m (γ = 0.5), N_t = 200, 10 kg and J = 0.15 kg m²
+  each, chaser amplitude limit 10 A (whole vector scaled down), start 0.9–1.1 m within
+  30° of the along-track axis, dock at 0.31 m, cubic Hermite reference over 240 s,
+  PD (ω_n 0.05 / 0.1 rad/s, ζ = 1), 0.1 s control period, RK4; the plant uses the
+  period-averaged exact wrench (eq. 6). Success: no collision (distance < 2a), final
+  position error < 5 mm and attitude error < 1° at 300 s. 30 initial states
 - Independent checks of the exact model: far-field limit at large distance, Newton's
   third law, and magpylib's force/torque for circular loops (dev dependency only)
 - License: MIT
@@ -119,5 +130,6 @@ uv run python scripts/bench_exact.py   # speed / accuracy tables → results/
 uv run python scripts/make_dataset.py --out data/n11m
 uv run python scripts/train.py --data data/n11m --out results/sn0 [--lambda-sn 1e-3]
 uv run python scripts/bound.py --data data/n11m --models results/sn0/model.pt ...
+uv run python scripts/docking.py --models results/sn0/model.pt ...   # 30 runs, ~25 min
 ```
 Colab: notebooks/colab.ipynb (results and checkpoints to Google Drive).

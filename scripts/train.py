@@ -30,12 +30,18 @@ def main():
     p.add_argument("--batch-fine", type=int, default=d.batch_fine)
     p.add_argument("--seed", type=int, default=d.seed)
     p.add_argument("--no-normalize", action="store_true", help="train on raw values")
+    p.add_argument(
+        "--dist-scale",
+        action="store_true",
+        help="scale labels by (|r|/2a_NN)^4 (force), ^3 (torque) before training",
+    )
     p.add_argument("--max-epochs", type=int, default=None, help="stop after this many epochs")
     args = p.parse_args()
     cfg = TrainConfig(lambda_sn=args.lambda_sn, w=args.w, epochs_pre=args.epochs_pre,
                       epochs_fine=args.epochs_fine, batch_pre=args.batch_pre,
                       batch_fine=args.batch_fine, seed=args.seed,
-                      normalize=not args.no_normalize)  # fmt: skip
+                      normalize=not args.no_normalize,
+                      dist_scale=args.dist_scale)  # fmt: skip
     x, y = load(args.data, "train")
     xt, yt = load(args.data, "test")
     print(f"train {x.shape[0]:,} / test {xt.shape[0]:,} samples on {args.device}")

@@ -120,3 +120,24 @@ def test_resume_matches_uninterrupted(tmp_path):
     assert part is not resumed
     for k, v in full.state_dict().items():
         assert torch.allclose(v, resumed.state_dict()[k], rtol=1e-5, atol=1e-7), k
+
+
+def test_distance_scaling_roundtrip():
+    from coil_geometry_learning.model import CoilMLP, data_loss
+
+    torch.manual_seed(0)
+    x = torch.rand(256, 4) + 0.3
+    y = torch.randn(256, 6) / x[:, :1] ** 4
+    m = CoilMLP()
+    m.set_distance_scaling(r_ref=0.6)
+    m.set_normalization(x, y)
+    rho = x[:, :2].norm(dim=-1, keepdim=True) / 0.6
+    scale = torch.cat([rho.expand(-1, 3) ** 4, rho.expand(-1, 3) ** 3], -1)
+    assert torch.allclose(m.label_scale(x), scale, rtol=1e-5)
+    # the loss sees standardized scaled labels; forward maps back to raw g
+    y_n = m.normalize_y(y, x)
+    assert torch.allclose(y_n.mean(0), torch.zeros(6), atol=1e-4)
+    with torch.no_grad():
+        raw = (m.forward_normalized(x) * m.y_std + m.y_mean) / scale
+        assert torch.allclose(m(x), raw, rtol=1e-5, atol=1e-6)
+        assert data_loss(m, x, y) > 0

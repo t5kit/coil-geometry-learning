@@ -7,6 +7,11 @@
   deviation 1 with the statistics of the training set. The statistics are buffers of the
   model, so ``model(x)`` takes raw inputs and returns raw g^d. ``normalize=False`` keeps
   the raw values (identity W_di, W_dl).
+- Distance scaling (ours, optional, ``dist_scale``): before the standardization the
+  label is multiplied by (‖r̂‖ / 2a_NN)^p with p = 4 for the force part and p = 3 for the
+  torque part, the far-field decay of g. Without it the labels in S_C are tiny and the
+  relative error there is large (median about 35 %). The scaling is undone in
+  ``forward``, so ``model(x)`` still returns g^d. Eq. (17) does not cover this output map.
 - Loss: Huber (smooth L1, β = 1) on the normalized labels, plus the spectral-norm penalty
   λ_sn Σ_l max(0, σ_max(W_l) − w)^2 over the three weight matrices.
 - Two phases (Sec. V-A): pre-training with batch 131,072 and a cosine learning rate
@@ -44,23 +49,36 @@ class CoilMLP(nn.Module):
         self.register_buffer("x_std", torch.ones(sizes[0]))
         self.register_buffer("y_mean", torch.zeros(sizes[-1]))
         self.register_buffer("y_std", torch.ones(sizes[-1]))
+        # label ⊙ (‖r̂‖ / r_ref)^scale_pow before standardizing (zeros: no scaling)
+        self.register_buffer("scale_pow", torch.zeros(sizes[-1]))
+        self.register_buffer("r_ref", torch.tensor(1.0))
+
+    def set_distance_scaling(self, r_ref: float = 0.6, p_pos: float = 4.0, p_rot: float = 3.0):
+        """Scale labels by (‖r̂‖ / r_ref)^p (r_ref = 2 a_NN). Call before set_normalization."""
+        self.r_ref.fill_(r_ref)
+        self.scale_pow.copy_(torch.tensor([p_pos] * 3 + [p_rot] * 3))
+
+    def label_scale(self, x: torch.Tensor) -> torch.Tensor:
+        rho = x[:, :2].norm(dim=-1, keepdim=True) / self.r_ref
+        return rho ** self.scale_pow.to(rho)
 
     def set_normalization(self, x: torch.Tensor, y: torch.Tensor) -> None:
         """Standardize with the statistics of the training set x (N, 4), y (N, 6)."""
+        y = y * self.label_scale(x)
         for name, t in [("x", x), ("y", y)]:
             t = t.double()
             getattr(self, f"{name}_mean").copy_(t.mean(0))
             getattr(self, f"{name}_std").copy_(t.std(0))
 
-    def normalize_y(self, y: torch.Tensor) -> torch.Tensor:
-        return (y - self.y_mean) / self.y_std
+    def normalize_y(self, y: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return (y * self.label_scale(x) - self.y_mean) / self.y_std
 
     def forward_normalized(self, x: torch.Tensor) -> torch.Tensor:
         """Network output in normalized label units (what the loss sees)."""
         return self.net((x - self.x_mean) / self.x_std)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.forward_normalized(x) * self.y_std + self.y_mean
+        return (self.forward_normalized(x) * self.y_std + self.y_mean) / self.label_scale(x)
 
     def linear_layers(self) -> list[nn.Linear]:
         return [m for m in self.net if isinstance(m, nn.Linear)]
@@ -82,7 +100,7 @@ def huber(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 
 def data_loss(model: CoilMLP, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     """Huber loss in normalized label units (raw units when normalize=False)."""
-    return huber(model.forward_normalized(x), model.normalize_y(y))
+    return huber(model.forward_normalized(x), model.normalize_y(y, x))
 
 
 def load_model(path: str | Path, map_location: str = "cpu") -> CoilMLP:
@@ -90,7 +108,7 @@ def load_model(path: str | Path, map_location: str = "cpu") -> CoilMLP:
     state = torch.load(path, map_location=map_location)
     model = CoilMLP()
     missing, unexpected = model.load_state_dict(state, strict=False)
-    if unexpected or any(not k.endswith(("_mean", "_std")) for k in missing):
+    if unexpected or any(not k.endswith(("_mean", "_std", "scale_pow", "r_ref")) for k in missing):
         raise ValueError(f"bad state dict in {path}: {missing=} {unexpected=}")
     return model.eval()
 
@@ -108,6 +126,7 @@ class TrainConfig:
     seed: int = 0
     eval_batch: int = 262_144
     normalize: bool = True
+    dist_scale: bool = False
 
 
 @torch.no_grad()
@@ -148,6 +167,8 @@ def train(
     ckpt_path = out_dir / "checkpoint.pt"
     torch.manual_seed(cfg.seed)
     model = CoilMLP()
+    if cfg.dist_scale:
+        model.set_distance_scaling()
     if cfg.normalize:
         model.set_normalization(x_train, y_train)
     model = model.to(device)

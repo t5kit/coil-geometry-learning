@@ -12,6 +12,8 @@ Paper formulas (as written):
 - Eq. (17): L_𝔤[i, b] = 1.129^L Π_{l=2}^{L} σ(W_l) · σ(W_dl[i] W_{L+1}) σ(W_1 W_di[:, b]),
   with our standardization as W_di = diag(1 / x_std), W_dl = diag(y_std). LayerNorm is not
   in eq. (17); we follow the paper, so this L_𝔤 is not a proven bound for our MLP.
+  Models trained with distance scaling (``model.py``) have a further nonlinear output
+  map that eq. (17) does not cover either.
 - Eq. (16): for a = γ a_NN the bound scales by diag(1, γ).
 
 Measured counterparts (ours; estimates, not proofs):
