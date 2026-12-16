@@ -1,0 +1,20 @@
+{
+  "lambda_sn": 0.0,
+  "w": 3.5,
+  "epochs_pre": 300,
+  "batch_pre": 131072,
+  "lr_pre": [
+    0.01,
+    1e-06
+  ],
+  "epochs_fine": 2,
+  "batch_fine": 1024,
+  "lr_fine": [
+    1e-06,
+    1e-09
+  ],
+  "seed": 0,
+  "eval_batch": 262144,
+  "normalize": true,
+  "dist_scale": true
+}

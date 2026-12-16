@@ -108,6 +108,8 @@ src/coil_geometry_learning/
 ├── bound.py      # Lipschitz constants and the certified bound (eqs. 14–17)
 ├── allocation.py # AC decentralized current allocation (eqs. 6–7)
 └── docking.py    # two-satellite docking simulation
+weights/          # trained weights shown in the README (distance scaling, λ_sn = 0 and 1e-3)
+docs/figures/     # README figures (scripts/plot.py)
 ```
 
 ## 5. Plan
@@ -131,5 +133,6 @@ uv run python scripts/make_dataset.py --out data/n11m
 uv run python scripts/train.py --data data/n11m --out results/sn0 [--lambda-sn 1e-3]
 uv run python scripts/bound.py --data data/n11m --models results/sn0/model.pt ...
 uv run python scripts/docking.py --models results/sn0/model.pt ...   # 30 runs, ~25 min
+uv run python scripts/plot.py      # README figures → docs/figures/
 ```
 Colab: notebooks/colab.ipynb (results and checkpoints to Google Drive).
