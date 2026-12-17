@@ -99,10 +99,21 @@ the paper".
 | | Value |
 |---|---|
 | Relative error of the default method, float64, n = 128, down to ‖r‖ = 1.0005 · 2a | ≤ 8e-8 |
-| float32 error near contact (S_A, n = 128) | ≤ 3e-5 |
-| Labels per second, CPU float64 / MPS float32 | about 2,500 / 11,000 |
+| float32 error near contact (S_A, n = 128; CPU, MPS and CUDA) | ≤ 3e-5 |
 
-The 11 million training labels take a few minutes on a laptop GPU (MPS).
+Speed of the default method (n = 128), poses per second, each with all 9 axis pairs
+(`scripts/bench_exact.py`):
+
+| Device | float64 | float32 |
+|---|---|---|
+| CPU | 2,500 | 3,700 |
+| Apple Silicon GPU (MPS) | ― (no float64) | 10,900 |
+| NVIDIA T4 (Colab, CUDA) | 4,900 | 16,500 |
+
+The 11 million training labels need only one axis pair each, and take a few minutes on
+the MPS GPU. The double integral as written runs faster on CUDA (34,000 poses/s in
+float32 with n = 64), but with equally spaced nodes it converges slowly near contact,
+so it is kept only as a reference.
 
 ### Speed in the controller
 
