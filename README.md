@@ -55,6 +55,19 @@ outside the 5 mm tolerance (the PD controller has no integral term). The simulat
 no contact model, so after a collision the bodies pass through each other; that is why
 some far-field runs fly apart in the figure.
 
+**The learned results vary between training runs.** A second pair of models, trained on
+Colab (T4 GPU) with 200 + 5 epochs instead of 300 + 2, gave on the same 30 initial
+states:
+
+| Learned model, second training run | Success | Collisions | Failed runs |
+|---|---|---|---|
+| distance scaling, λ_sn = 0 | 26 / 30 | 0 | final error 6.1–9.6 mm (one also 1.5° in attitude) |
+| distance scaling, λ_sn = 1e-3 | 29 / 30 | 1 | came within 0.290 m (contact at 0.300 m), final error 12.7 mm |
+
+So the learned controller docks or nearly docks in every run, but a few runs miss the
+5 mm tolerance, and one came 1 cm closer than contact. The far-field and exact results
+were identical in both runs.
+
 This matches the paper qualitatively: the far-field model collides, the learned model
 docks. The settings are ours (see [Differences from the paper](#differences-from-the-paper)).
 
