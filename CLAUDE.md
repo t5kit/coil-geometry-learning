@@ -134,5 +134,6 @@ uv run python scripts/train.py --data data/n11m --out results/sn0 [--lambda-sn 1
 uv run python scripts/bound.py --data data/n11m --models results/sn0/model.pt ...
 uv run python scripts/docking.py --models results/sn0/model.pt ...   # 30 runs, ~25 min
 uv run python scripts/plot.py      # README figures → docs/figures/
+uv run python scripts/make_banner.py   # README banner and GitHub social preview → docs/
 ```
 Colab: notebooks/colab.ipynb (results and checkpoints to Google Drive).

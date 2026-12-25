@@ -1,3 +1,5 @@
+![coil-geometry-learning: field lines of two coaxial coils and two three-axis coils](docs/figures/banner.png)
+
 # coil-geometry-learning
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/t5kit/coil-geometry-learning/blob/main/notebooks/colab.ipynb)
